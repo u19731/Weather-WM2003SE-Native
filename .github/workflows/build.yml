@@ -1,0 +1,246 @@
+name: Build native Windows Mobile weather app
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag to create after a successful build"
+        required: false
+        type: string
+      evc4_media_url:
+        description: "Optional HTTPS URL to licensed Microsoft eVC++ 4 media (EXE/ISO); leave blank to use the archived Japanese SP4 installer"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test portable JSON parser
+        run: |
+          g++ -std=c++98 -Wall -Wextra -pedantic \
+            native/Json.cpp native/tests/json_tests.cpp \
+            -o /tmp/weather-native-json-tests
+          /tmp/weather-native-json-tests
+
+  build-armv4:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download and install Windows Mobile 2003 Smartphone SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Join-Path $env:RUNNER_TEMP "en_smartphone_2003_sdk.msi"
+          Invoke-WebRequest `
+            -Uri "https://archive.org/download/WindowsMobileSDK/en_smartphone_2003_sdk.msi" `
+            -OutFile $installer
+
+          $signature = Get-AuthenticodeSignature -FilePath $installer
+          if ($signature.Status -ne "Valid" -or
+              $signature.SignerCertificate.Subject -notmatch "Microsoft") {
+            throw "The Smartphone SDK installer does not have a valid Microsoft Authenticode signature."
+          }
+
+          $process = Start-Process msiexec.exe -ArgumentList @(
+            "/i", "`"$installer`"", "/qn", "/norestart"
+          ) -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010)) {
+            throw "Smartphone SDK installation failed with exit code $($process.ExitCode)."
+          }
+
+      - name: Restore eVC++ 4 media cache
+        id: evc4-cache
+        if: inputs.evc4_media_url == ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/eVC4.exe
+          key: evc4-ja-sp4-v1
+
+      - name: Download and inspect Microsoft eVC++ 4 toolchain
+        id: toolchain
+        shell: pwsh
+        env:
+          EVC4_MEDIA_URL: ${{ inputs.evc4_media_url }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Join-Path $env:RUNNER_TEMP "eVC4.exe"
+          $mediaUrl = $env:EVC4_MEDIA_URL
+          if ([string]::IsNullOrWhiteSpace($mediaUrl)) {
+            $mediaUrl = "https://archive.org/download/ja-evc4/JA_eVC4.exe"
+          }
+          if ($mediaUrl -notmatch "^https://") {
+            throw "The eVC++ media URL must use HTTPS."
+          }
+          if (-not (Test-Path $installer)) {
+            Invoke-WebRequest -Uri $mediaUrl -OutFile $installer -TimeoutSec 300
+          }
+          if ((Get-Item $installer).Length -lt 1000000) {
+            throw "The downloaded eVC++ media is unexpectedly small."
+          }
+          Write-Host "Downloaded eVC++ media size: $((Get-Item $installer).Length) bytes"
+          $mediaSignature = Get-AuthenticodeSignature -FilePath $installer
+          Write-Host "eVC++ media signature status: $($mediaSignature.Status)"
+          Write-Host "eVC++ media signer: $($mediaSignature.SignerCertificate.Subject)"
+          if ($mediaSignature.Status -ne "Valid" -or
+              $mediaSignature.SignerCertificate.Subject -notmatch "Microsoft") {
+            throw "The eVC++ media does not have a valid Microsoft Authenticode signature."
+          }
+          "media_verified=true" >> $env:GITHUB_OUTPUT
+
+          $sevenZip = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+          if (-not (Test-Path $sevenZip)) {
+            $sevenZip = Join-Path ${env:ProgramFiles(x86)} "7-Zip\7z.exe"
+          }
+          if (-not (Test-Path $sevenZip)) {
+            throw "7-Zip is needed to extract the signed eVC++ package without running setup."
+          }
+
+          $media = Join-Path $env:RUNNER_TEMP "evc4-media"
+          & $sevenZip x $installer "-o$media" -y
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not extract the eVC++ toolchain package."
+          }
+
+          $compiler = Get-ChildItem -Path $media -Filter "clarm.exe" -File -Recurse |
+            Select-Object -First 1
+          if (-not $compiler) {
+            Get-ChildItem -Path $media -File -Recurse |
+              Select-Object -ExpandProperty FullName |
+              Write-Host
+            throw "The eVC++ package did not contain the ARMV4 compiler."
+          }
+          $standardSdk = Get-ChildItem -Path $media -Filter "STANDARD_SDK.msi" `
+            -File -Recurse | Select-Object -First 1
+          if (-not $standardSdk) {
+            throw "The eVC++ package did not contain STANDARD_SDK.msi."
+          }
+
+          $sdkExtract = Join-Path $env:RUNNER_TEMP "evc4-standard-sdk"
+          $process = Start-Process msiexec.exe -ArgumentList @(
+            "/a", "`"$($standardSdk.FullName)`"", "/qn",
+            "TARGETDIR=`"$sdkExtract`""
+          ) -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010)) {
+            throw "Could not extract the eVC++ Standard SDK MSI (exit code $($process.ExitCode))."
+          }
+
+          $toolBin = $compiler.DirectoryName
+          $standardRoot = Join-Path $sdkExtract "STANDARDSDK"
+          $standardInclude = Join-Path $standardRoot "Include\Armv4"
+          $standardLib = Join-Path $standardRoot "Lib\Armv4"
+          $smartphoneSdk = @(
+            "${env:ProgramFiles(x86)}\Windows CE Tools\wce420\SMARTPHONE 2003",
+            "${env:ProgramFiles}\Windows CE Tools\wce420\SMARTPHONE 2003"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $smartphoneSdk) {
+            throw "The Smartphone 2003 platform SDK was not found after installation."
+          }
+
+          $smartphoneInclude = Join-Path $smartphoneSdk "Include\ARMV4"
+          $smartphoneLib = Join-Path $smartphoneSdk "Lib\ARMV4"
+          foreach ($path in @(
+            $toolBin,
+            $standardInclude, $standardLib,
+            $smartphoneInclude, $smartphoneLib
+          )) {
+            if (-not (Test-Path $path)) {
+              throw "Expected ARMV4 toolchain/SDK directory is missing: $path"
+            }
+          }
+
+          "compiler=$($compiler.FullName)" >> $env:GITHUB_OUTPUT
+          "tool_bin=$toolBin" >> $env:GITHUB_OUTPUT
+          "include=$standardInclude;$smartphoneInclude" >> $env:GITHUB_OUTPUT
+          "lib=$standardLib;$smartphoneLib" >> $env:GITHUB_OUTPUT
+          Write-Host "ARMV4 compiler: $($compiler.FullName)"
+          Write-Host "SDK headers: $standardInclude; $smartphoneInclude"
+          Write-Host "SDK libraries: $standardLib; $smartphoneLib"
+
+      - name: Cache verified eVC++ 4 media
+        if: always() && inputs.evc4_media_url == '' && steps.toolchain.outputs.media_verified == 'true' && steps.evc4-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/eVC4.exe
+          key: evc4-ja-sp4-v1
+
+      - name: Compile and link ARMV4 executable
+        shell: pwsh
+        env:
+          EVC_COMPILER: ${{ steps.toolchain.outputs.compiler }}
+          EVC_TOOL_BIN: ${{ steps.toolchain.outputs.tool_bin }}
+          INCLUDE: ${{ steps.toolchain.outputs.include }}
+          LIB: ${{ steps.toolchain.outputs.lib }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:EVC_TOOL_BIN;$env:PATH"
+          $outDir = Join-Path $env:GITHUB_WORKSPACE "ARMV4Rel"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $sources = @(
+            "native/main.cpp",
+            "native/WeatherApi.cpp",
+            "native/Json.cpp",
+            "native/Storage.cpp"
+          )
+          $objects = @()
+          foreach ($source in $sources) {
+            $name = [IO.Path]::GetFileNameWithoutExtension($source)
+            $object = Join-Path $outDir "$name.obj"
+            & $env:EVC_COMPILER /nologo /W3 /GX `
+              /D_WIN32_WCE=0x420 /D"SMARTPHONE 2003" `
+              /DARM /D_ARM_ /DARMV4 /DUNDER_CE=0x420 `
+              /DUNICODE /D_UNICODE /DNDEBUG /O2 /c `
+              "/Fo$object" $source
+            if ($LASTEXITCODE -ne 0) {
+              throw "ARMV4 compilation failed for $source (exit code $LASTEXITCODE)."
+            }
+            $objects += $object
+          }
+
+          $linker = Join-Path $env:EVC_TOOL_BIN "link.exe"
+          $output = Join-Path $outDir "Weather.exe"
+          & $linker @objects ws2.lib coredll.lib commctrl.lib `
+            /nologo /base:0x00010000 /stack:0x10000,0x1000 `
+            /entry:WinMainCRTStartup /nodefaultlib:"libc.lib" `
+            /subsystem:windowsce,4.20 /align:4096 /MACHINE:ARM `
+            "/out:$output"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ARMV4 link failed (exit code $LASTEXITCODE)."
+          }
+          if (-not (Test-Path $output)) {
+            throw "The linker completed without producing Weather.exe."
+          }
+          Write-Host "Built $output"
+
+      - name: Upload native ARM executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: Weather-WM2003SE-Native
+          path: ARMV4Rel/Weather.exe
+          if-no-files-found: error
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" ARMV4Rel/Weather.exe --title "${{ github.ref_name }}" --generate-notes
+
+      - name: Publish manually requested release
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ inputs.release_tag }}" ARMV4Rel/Weather.exe --target "${{ github.sha }}" --title "${{ inputs.release_tag }}" --generate-notes

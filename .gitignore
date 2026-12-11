@@ -1,0 +1,9 @@
+ARMV4Rel/
+ARMV4Dbg/
+*.obj
+*.pdb
+*.ilk
+*.sbr
+*.bsc
+city.txt
+proxy.txt
