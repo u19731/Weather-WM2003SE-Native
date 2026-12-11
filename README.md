@@ -8,7 +8,7 @@ Enter a city to see current conditions and a five-day forecast. The app uses the
 
 1. Download `Weather.exe` from the repository's **Releases** page.
 2. Copy it to the phone using ActiveSync or a storage card.
-3. Start `tlsp` and configure TLS forwarding for both `geocoding-api.open-meteo.com:443` and `api.open-meteo.com:443`. The app sends plain HTTP to the local proxy; the proxy must forward each request to the named host over TLS.
+3. Start `tlsp` with its HTTP proxy listening on `127.0.0.1:80`. The app sends ordinary HTTP requests through it, and `tlsp` automatically handles HTTPS for the requested host; no per-domain configuration is needed.
 4. Launch `Weather.exe`, enter a city, and tap **Get**. The proxy field defaults to `http://127.0.0.1:80`.
 
 The last city and proxy are saved as `city.txt` and `proxy.txt` beside the executable. Use a writable folder on the phone.
