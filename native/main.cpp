@@ -1,5 +1,10 @@
 #include <windows.h>
 #include <string>
+#if defined(_WIN32_WCE)
+#include <typeinfo>
+
+type_info::~type_info() {}
+#endif
 
 #include "Storage.hpp"
 #include "WeatherApi.hpp"
