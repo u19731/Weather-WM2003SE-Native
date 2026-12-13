@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Test portable JSON parser
         run: |
           g++ -std=c++98 -Wall -Wextra -pedantic \
@@ -45,7 +46,8 @@ jobs:
           $installer = Join-Path $env:RUNNER_TEMP "en_smartphone_2003_sdk.msi"
           Invoke-WebRequest `
             -Uri "https://archive.org/download/WindowsMobileSDK/en_smartphone_2003_sdk.msi" `
-            -OutFile $installer
+            -OutFile $installer `
+            -TimeoutSec 300
 
           $signature = Get-AuthenticodeSignature -FilePath $installer
           if ($signature.Status -ne "Valid" -or
@@ -89,6 +91,7 @@ jobs:
           if ((Get-Item $installer).Length -lt 1000000) {
             throw "The downloaded eVC++ media is unexpectedly small."
           }
+
           Write-Host "Downloaded eVC++ media size: $((Get-Item $installer).Length) bytes"
           $mediaSignature = Get-AuthenticodeSignature -FilePath $installer
           Write-Host "eVC++ media signature status: $($mediaSignature.Status)"
@@ -108,6 +111,7 @@ jobs:
           }
 
           $media = Join-Path $env:RUNNER_TEMP "evc4-media"
+          if (Test-Path $media) { Remove-Item -Recurse -Force $media }
           & $sevenZip x $installer "-o$media" -y
           if ($LASTEXITCODE -ne 0) {
             throw "Could not extract the eVC++ toolchain package."
@@ -116,11 +120,9 @@ jobs:
           $compiler = Get-ChildItem -Path $media -Filter "clarm.exe" -File -Recurse |
             Select-Object -First 1
           if (-not $compiler) {
-            Get-ChildItem -Path $media -File -Recurse |
-              Select-Object -ExpandProperty FullName |
-              Write-Host
             throw "The eVC++ package did not contain the ARMV4 compiler."
           }
+
           $standardSdk = Get-ChildItem -Path $media -Filter "STANDARD_SDK.msi" `
             -File -Recurse | Select-Object -First 1
           if (-not $standardSdk) {
@@ -128,6 +130,7 @@ jobs:
           }
 
           $sdkExtract = Join-Path $env:RUNNER_TEMP "evc4-standard-sdk"
+          if (Test-Path $sdkExtract) { Remove-Item -Recurse -Force $sdkExtract }
           $process = Start-Process msiexec.exe -ArgumentList @(
             "/a", "`"$($standardSdk.FullName)`"", "/qn",
             "TARGETDIR=`"$sdkExtract`""
@@ -140,6 +143,7 @@ jobs:
           $standardRoot = Join-Path $sdkExtract "STANDARDSDK"
           $standardInclude = Join-Path $standardRoot "Include\Armv4"
           $standardLib = Join-Path $standardRoot "Lib\Armv4"
+
           $smartphoneSdk = @(
             "${env:ProgramFiles(x86)}\Windows CE Tools\wce420\SMARTPHONE 2003",
             "${env:ProgramFiles}\Windows CE Tools\wce420\SMARTPHONE 2003"
@@ -162,20 +166,17 @@ jobs:
 
           "compiler=$($compiler.FullName)" >> $env:GITHUB_OUTPUT
           "tool_bin=$toolBin" >> $env:GITHUB_OUTPUT
-          "include=$standardInclude;$smartphoneInclude" >> $env:GITHUB_OUTPUT
-          "lib=$standardLib;$smartphoneLib" >> $env:GITHUB_OUTPUT
-          Write-Host "ARMV4 compiler: $($compiler.FullName)"
-          Write-Host "SDK headers: $standardInclude; $smartphoneInclude"
-          Write-Host "SDK libraries: $standardLib; $smartphoneLib"
+          "include=$smartphoneInclude;$standardInclude" >> $env:GITHUB_OUTPUT
+          "lib=$smartphoneLib;$standardLib" >> $env:GITHUB_OUTPUT
 
-      - name: Cache verified eVC++ 4 media
+- name: Cache verified eVC++ 4 media
         if: always() && inputs.evc4_media_url == '' && steps.toolchain.outputs.media_verified == 'true' && steps.evc4-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/eVC4.exe
           key: evc4-ja-sp4-v1
 
-      - name: Compile and link ARMV4 executable
+- name: Compile and link ARMV4 executable
         shell: pwsh
         env:
           EVC_COMPILER: ${{ steps.toolchain.outputs.compiler }}
@@ -196,10 +197,13 @@ jobs:
           )
           $objects = @()
           foreach ($source in $sources) {
+            if (-not (Test-Path $source)) {
+              throw "Missing source file: $source"
+            }
             $name = [IO.Path]::GetFileNameWithoutExtension($source)
             $object = Join-Path $outDir "$name.obj"
             & $env:EVC_COMPILER /nologo /W3 /GX `
-              /D_WIN32_WCE=0x420 /D"SMARTPHONE 2003" `
+              /D_WIN32_WCE=0x420 /DSMARTPHONE2003 `
               /DARM /D_ARM_ /DARMV4 /DUNDER_CE=0x420 `
               /DUNICODE /D_UNICODE /DNDEBUG /O2 /c `
               "/Fo$object" $source
@@ -224,21 +228,21 @@ jobs:
           }
           Write-Host "Built $output"
 
-      - name: Upload native ARM executable
+- name: Upload native ARM executable
         uses: actions/upload-artifact@v4
         with:
           name: Weather-WM2003SE-Native
           path: ARMV4Rel/Weather.exe
           if-no-files-found: error
 
-      - name: Publish tagged release
+- name: Publish tagged release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "${{ github.ref_name }}" ARMV4Rel/Weather.exe --title "${{ github.ref_name }}" --generate-notes
 
-      - name: Publish manually requested release
+- name: Publish manually requested release
         if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
         shell: pwsh
         env:
