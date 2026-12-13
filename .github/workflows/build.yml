@@ -144,10 +144,17 @@ jobs:
           $standardInclude = Join-Path $standardRoot "Include\Armv4"
           $standardLib = Join-Path $standardRoot "Lib\Armv4"
 
-          $smartphoneSdk = @(
+          $sdkCandidates = @(
             "${env:ProgramFiles(x86)}\Windows CE Tools\wce420\SMARTPHONE 2003",
             "${env:ProgramFiles}\Windows CE Tools\wce420\SMARTPHONE 2003"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          )
+          $smartphoneSdk = $null
+          foreach ($candidate in $sdkCandidates) {
+            if (Test-Path $candidate) {
+              $smartphoneSdk = $candidate
+              break
+            }
+          }
           if (-not $smartphoneSdk) {
             throw "The Smartphone 2003 platform SDK was not found after installation."
           }
