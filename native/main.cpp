@@ -24,11 +24,14 @@ static const TCHAR* WindowClassName = TEXT("WeatherNativeWindow");
 static HINSTANCE AppInstance;
 static HWND MainWindow;
 static HWND CityEdit;
+static HWND GetButton;
 static HWND ProxyEdit;
 static HWND StatusText;
 static HWND CurrentText;
 static HWND ForecastText;
 static HWND AttributionText;
+
+static void SearchWeather();
 
 static std::wstring Utf8ToWide(const std::string& input)
 {
@@ -72,24 +75,92 @@ static HWND AddControl(const TCHAR* type, const TCHAR* text, DWORD style,
                         0, 0, 10, 10, parent, (HMENU)id, AppInstance, 0);
 }
 
+static bool IsEditControl(HWND hwnd)
+{
+    return hwnd == CityEdit || hwnd == ProxyEdit;
+}
+
+static void CycleFocus(BOOL previous)
+{
+    HWND current = GetFocus();
+    if (!current || !IsChild(MainWindow, current))
+    {
+        if (CityEdit && IsWindowVisible(CityEdit)) SetFocus(CityEdit);
+        return;
+    }
+
+    HWND next = GetNextDlgTabItem(MainWindow, current, previous);
+    int safety = 0;
+    while (next && next != current && safety < 24)
+    {
+        if (IsWindowVisible(next) && IsWindowEnabled(next))
+        {
+            SetFocus(next);
+            return;
+        }
+        next = GetNextDlgTabItem(MainWindow, next, previous);
+        ++safety;
+    }
+}
+
+static bool HandleSmartphoneKeyDown(WPARAM key)
+{
+    HWND focused = GetFocus();
+
+    if (key == VK_TAB)
+    {
+        CycleFocus((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        return true;
+    }
+
+    if (key == VK_RETURN)
+    {
+        if (focused == GetButton)
+        {
+            SendMessage(GetButton, BM_CLICK, 0, 0);
+            return true;
+        }
+        if (focused == CityEdit || focused == ProxyEdit)
+        {
+            SearchWeather();
+            return true;
+        }
+    }
+
+    if (!IsEditControl(focused))
+    {
+        if (key == VK_RIGHT || key == VK_DOWN)
+        {
+            CycleFocus(FALSE);
+            return true;
+        }
+        if (key == VK_LEFT || key == VK_UP)
+        {
+            CycleFocus(TRUE);
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static void Layout(HWND window)
 {
     RECT client;
     GetClientRect(window, &client);
     int width = client.right - client.left;
     int height = client.bottom - client.top;
-    int margin = 4;
+    int margin = 3;
 
-    MoveWindow(CityEdit, margin, margin, width - 58, 22, TRUE);
-    MoveWindow(GetDlgItem(window, ID_GET_WEATHER), width - 50, margin,
-               46, 22, TRUE);
-    MoveWindow(ProxyEdit, margin, 30, width - margin * 2, 22, TRUE);
-    MoveWindow(StatusText, margin, 56, width - margin * 2, 24, TRUE);
-    MoveWindow(CurrentText, margin, 82, width - margin * 2, 52, TRUE);
-    MoveWindow(ForecastText, margin, 137, width - margin * 2,
-               height - 164, TRUE);
-    MoveWindow(AttributionText, margin, height - 22,
-               width - margin * 2, 18, TRUE);
+    MoveWindow(CityEdit, margin, margin, width - 54, 20, TRUE);
+    MoveWindow(GetButton, width - 48, margin, 45, 20, TRUE);
+    MoveWindow(ProxyEdit, margin, 26, width - margin * 2, 20, TRUE);
+    MoveWindow(StatusText, margin, 49, width - margin * 2, 20, TRUE);
+    MoveWindow(CurrentText, margin, 71, width - margin * 2, 48, TRUE);
+    MoveWindow(ForecastText, margin, 121, width - margin * 2,
+               height - 144, TRUE);
+    MoveWindow(AttributionText, margin, height - 20,
+               width - margin * 2, 17, TRUE);
 }
 
 static void SetStatus(const std::string& value)
@@ -157,13 +228,13 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
     {
     case WM_CREATE:
         CityEdit = AddControl(TEXT("EDIT"), TEXT(""),
-            WS_BORDER | ES_AUTOHSCROLL, ID_CITY, window);
-        AddControl(TEXT("BUTTON"), TEXT("Get"), BS_PUSHBUTTON,
-                   ID_GET_WEATHER, window);
+            WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, ID_CITY, window);
+        GetButton = AddControl(TEXT("BUTTON"), TEXT("Get"),
+            BS_PUSHBUTTON | WS_TABSTOP, ID_GET_WEATHER, window);
         ProxyEdit = AddControl(TEXT("EDIT"), TEXT("http://127.0.0.1:80"),
-            WS_BORDER | ES_AUTOHSCROLL, ID_PROXY, window);
-        StatusText = AddControl(TEXT("STATIC"), TEXT("Enter a city and tap Get."),
-            SS_LEFT, ID_STATUS, window);
+            WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, ID_PROXY, window);
+        StatusText = AddControl(TEXT("STATIC"),
+            TEXT("Use D-pad/keys, Enter to fetch."), SS_LEFT, ID_STATUS, window);
         CurrentText = AddControl(TEXT("STATIC"), TEXT(""),
             SS_LEFT, ID_CURRENT, window);
         ForecastText = AddControl(TEXT("STATIC"), TEXT(""),
@@ -187,11 +258,17 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
             SetStatus(error);
         }
         Layout(window);
+        if (CityEdit) SetFocus(CityEdit);
         return 0;
 
     case WM_SIZE:
         Layout(window);
         return 0;
+
+    case WM_KEYDOWN:
+        if (HandleSmartphoneKeyDown(wParam))
+            return 0;
+        break;
 
     case WM_COMMAND:
         if (LOWORD(wParam) == ID_GET_WEATHER &&
@@ -231,6 +308,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPTSTR, int showCommand)
     MSG message;
     while (GetMessage(&message, 0, 0, 0) > 0)
     {
+        if (message.message == WM_KEYDOWN && HandleSmartphoneKeyDown(message.wParam))
+            continue;
         TranslateMessage(&message);
         DispatchMessage(&message);
     }
