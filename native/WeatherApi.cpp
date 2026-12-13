@@ -223,7 +223,11 @@ static std::string HttpGet(const std::string& rawProxy, const char* host,
                 break;
             }
             if (response.size() + amount > 256 * 1024)
-                throw std::string("Weather response exceeded the size limit.");
+            {
+                failed = true;
+                failMessage = "Weather response exceeded the size limit.";
+                break;
+            }
             response.append(buffer, amount);
         }
     }
@@ -277,7 +281,8 @@ std::string WeatherCodeDescription(int code)
     return "Unknown";
 }
 
-WeatherReport LoadWeather(const std::string& proxy, const std::string& city)
+WeatherReport LoadWeather(const std::string& proxy, const std::string& city,
+                          const std::string& unit)
 {
     if (city.empty()) throw std::string("Enter a city name.");
     std::string locationPath =
