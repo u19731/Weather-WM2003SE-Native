@@ -81,8 +81,7 @@ static const char* DefaultTlspProxy = "http://127.0.0.1:80";
 
 static HINSTANCE AppInstance;
 static HWND MainWindow;
-static HWND MenuBarHwnd = 0;
-static HWND SoftkeyBar;
+static HWND SoftkeyBar = 0;
 static HWND CityLabel;
 static HWND CityEdit;
 static HWND ProxyLabel;
@@ -277,12 +276,12 @@ static void SetSoftkeyOverrides(HWND window, bool enabled)
 {
     if (window == 0) return;
 
-    if (MenuBarHwnd != 0)
+    if (SoftkeyBar != 0)
     {
         DWORD flag = enabled ? (SHMBOF_NODEFAULT | SHMBOF_NOTIFY) : 0;
-        SendMessage(MenuBarHwnd, SHCMBM_OVERRIDEKEY, VK_TSOFT1,
+        SendMessage(SoftkeyBar, SHCMBM_OVERRIDEKEY, VK_TSOFT1,
                     MAKELPARAM(flag, SHMBOF_NODEFAULT | SHMBOF_NOTIFY));
-        SendMessage(MenuBarHwnd, SHCMBM_OVERRIDEKEY, VK_TSOFT2,
+        SendMessage(SoftkeyBar, SHCMBM_OVERRIDEKEY, VK_TSOFT2,
                     MAKELPARAM(flag, SHMBOF_NODEFAULT | SHMBOF_NOTIFY));
     }
 
@@ -333,19 +332,8 @@ static void CreateBottomSoftkeyBar(HWND window)
 static void SetupSmartphoneSoftkeys(HWND window)
 {
     if (window == 0) return;
-
-    if (MenuBarHwnd == 0)
-    {
-        SHMENUBARINFO mbi;
-        ZeroMemory(&mbi, sizeof(mbi));
-        mbi.cbSize = sizeof(mbi);
-        mbi.hwndParent = window;
-        mbi.dwFlags = SHCMBF_EMPTYBAR;
-        if (SHCreateMenuBar(&mbi))
-            MenuBarHwnd = mbi.hwndMB;
-    }
-
-    CreateBottomSoftkeyBar(window);
+    if (SoftkeyBar == 0)
+        CreateBottomSoftkeyBar(window);
     SetSoftkeyOverrides(window, true);
     UpdateSoftkeys();
 }
@@ -353,11 +341,6 @@ static void SetupSmartphoneSoftkeys(HWND window)
 static void CleanupSmartphoneSoftkeys(HWND window)
 {
     SetSoftkeyOverrides(window, false);
-    if (MenuBarHwnd != 0)
-    {
-        DestroyWindow(MenuBarHwnd);
-        MenuBarHwnd = 0;
-    }
     if (SoftkeyBar != 0)
     {
         DestroyWindow(SoftkeyBar);
@@ -442,12 +425,21 @@ static void OnRightSoftkey()
     AppendMenu(menu, MF_STRING, ID_MENU_SETTINGS, TEXT("Settings"));
     AppendMenu(menu, MF_STRING, ID_MENU_ABOUT, TEXT("About"));
 
-    RECT client;
-    GetClientRect(MainWindow, &client);
     POINT pt;
-    pt.x = client.right - 2;
-    pt.y = client.bottom - 24;
-    ClientToScreen(MainWindow, &pt);
+    RECT anchorRect;
+    if (SoftkeyBar != 0 && GetWindowRect(SoftkeyBar, &anchorRect))
+    {
+        pt.x = anchorRect.right - 2;
+        pt.y = anchorRect.top - 1;
+    }
+    else
+    {
+        RECT client;
+        GetClientRect(MainWindow, &client);
+        pt.x = client.right - 2;
+        pt.y = client.bottom - 24;
+        ClientToScreen(MainWindow, &pt);
+    }
 
     MenuOpen = true;
     SetStatus("Menu open...");
@@ -1098,7 +1090,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPTSTR, int showCommand)
     int height = workArea.bottom - workArea.top;
 
     HWND window = CreateWindow(WindowClassName, TEXT("Weather Native"),
-                               WS_VISIBLE | WS_CAPTION,
+                               WS_VISIBLE,
                                x, y, width, height, 0, 0, instance, 0);
     if (window == 0) return 1;
     ShowWindow(window, showCommand);
