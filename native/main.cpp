@@ -1,52 +1,79 @@
 #include <windows.h>
+#include <aygshell.h>
+#include <commctrl.h>
+#include <tchar.h>
+#include <stdio.h>
 #include <string>
+#include <vector>
+
 #if defined(_WIN32_WCE)
 #include <typeinfo>
 
 type_info::~type_info() {}
 #endif
 
-#include "Storage.hpp"
 #include "WeatherApi.hpp"
+#include "Storage.hpp"
+
+typedef std::basic_string<TCHAR> TString;
 
 enum ControlId
 {
-    ID_CITY = 100,
-    ID_GET_WEATHER,
-    ID_PROXY,
-    ID_STATUS,
-    ID_CURRENT,
-    ID_FORECAST,
-    ID_ATTRIBUTION
+    ID_CITY_LABEL = 100,
+    ID_CITY_EDIT,
+    ID_PROXY_LABEL,
+    ID_PROXY_EDIT,
+    ID_FETCH_BTN,
+    ID_STATUS_TEXT,
+    ID_FORECAST_LIST,
+    ID_SOFTKEY_BAR,
+    ID_SOFT_LEFT,
+    ID_SOFT_RIGHT,
+    HOTKEY_SOFT_LEFT = 1,
+    HOTKEY_SOFT_RIGHT = 2
 };
 
 static const TCHAR* WindowClassName = TEXT("WeatherNativeWindow");
+static const char* DefaultTlspProxy = "http://127.0.0.1:80";
+
 static HINSTANCE AppInstance;
 static HWND MainWindow;
+static HWND SoftkeyBar;
+static HWND CityLabel;
 static HWND CityEdit;
-static HWND GetButton;
+static HWND ProxyLabel;
 static HWND ProxyEdit;
+static HWND FetchButton;
 static HWND StatusText;
-static HWND CurrentText;
-static HWND ForecastText;
-static HWND AttributionText;
+static HWND ForecastList;
 
-static void SearchWeather();
+static WNDPROC OrigCityEditProc = 0;
+static WNDPROC OrigProxyEditProc = 0;
 
-static std::wstring Utf8ToWide(const std::string& input)
+static std::string CurrentProxy = DefaultTlspProxy;
+static std::string CurrentCity = "Amman";
+
+static void Layout(HWND window);
+static void FetchWeather();
+static void PromptQuit();
+static void CycleFocus(BOOL previous);
+static void OnLeftSoftkey();
+static void OnRightSoftkey();
+
+static TString Utf8ToWide(const std::string& input)
 {
-    if (input.empty()) return std::wstring();
+    if (input.empty()) return TString();
     int count = MultiByteToWideChar(CP_UTF8, 0, input.c_str(),
                                     (int)input.size(), 0, 0);
     if (count <= 0) throw std::string("Could not decode UTF-8 text.");
-    std::wstring output(count, L'\0');
+    TString output(count, TEXT('\0'));
     if (MultiByteToWideChar(CP_UTF8, 0, input.c_str(), (int)input.size(),
                             &output[0], count) != count)
         throw std::string("Could not decode UTF-8 text.");
     return output;
 }
 
-static std::string WideToUtf8(const std::wstring& input)
+static std::string WideToUtf8(const TString& input)
 {
     if (input.empty()) return std::string();
     int count = WideCharToMultiByte(CP_UTF8, 0, input.c_str(),
@@ -59,10 +86,10 @@ static std::string WideToUtf8(const std::wstring& input)
     return output;
 }
 
-static std::wstring ReadControl(HWND control)
+static TString ReadControl(HWND control)
 {
     int length = GetWindowTextLength(control);
-    std::wstring value(length + 1, L'\0');
+    TString value(length + 1, TEXT('\0'));
     GetWindowText(control, &value[0], length + 1);
     value.resize(length);
     return value;
@@ -72,12 +99,76 @@ static HWND AddControl(const TCHAR* type, const TCHAR* text, DWORD style,
                        int id, HWND parent)
 {
     return CreateWindow(type, text, WS_CHILD | WS_VISIBLE | style,
-                        0, 0, 10, 10, parent, (HMENU)id, AppInstance, 0);
+                        0, 0, 10, 10, parent, (HMENU)id,
+                        AppInstance, 0);
 }
 
-static bool IsEditControl(HWND hwnd)
+static void SetStatus(const std::string& value)
 {
-    return hwnd == CityEdit || hwnd == ProxyEdit;
+    if (StatusText != 0)
+    {
+        TString wide(Utf8ToWide(value));
+        SetWindowText(StatusText, wide.c_str());
+    }
+}
+
+static void HideCloseButton(HWND window)
+{
+    if (window != 0)
+        SHDoneButton(window, SHDB_HIDE);
+}
+
+static void CreateBottomSoftkeyBar(HWND window)
+{
+    InitCommonControls();
+    SoftkeyBar = CreateWindowEx(
+        0, TOOLBARCLASSNAME, TEXT(""),
+        WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | CCS_BOTTOM |
+        CCS_NOPARENTALIGN | CCS_NORESIZE,
+        0, 0, 100, 22, window, (HMENU)ID_SOFTKEY_BAR, AppInstance, 0);
+    if (SoftkeyBar == 0) return;
+
+    SendMessage(SoftkeyBar, TB_BUTTONSTRUCTSIZE, (WPARAM)sizeof(TBBUTTON), 0);
+    SendMessage(SoftkeyBar, TB_SETBITMAPSIZE, 0, MAKELPARAM(0, 0));
+
+    TBBUTTON btns[2];
+    ZeroMemory(btns, sizeof(btns));
+
+    btns[0].iBitmap = I_IMAGENONE;
+    btns[0].idCommand = ID_SOFT_LEFT;
+    btns[0].fsState = TBSTATE_ENABLED;
+    btns[0].fsStyle = TBSTYLE_BUTTON;
+    btns[0].iString = (INT_PTR)TEXT("Exit");
+
+    btns[1].iBitmap = I_IMAGENONE;
+    btns[1].idCommand = ID_SOFT_RIGHT;
+    btns[1].fsState = TBSTATE_ENABLED;
+    btns[1].fsStyle = TBSTYLE_BUTTON;
+    btns[1].iString = (INT_PTR)TEXT("Fetch");
+
+    SendMessage(SoftkeyBar, TB_ADDBUTTONS, 2, (LPARAM)btns);
+}
+
+static void UpdateSoftkeys()
+{
+    if (SoftkeyBar == 0) return;
+    RECT client;
+    GetClientRect(MainWindow, &client);
+    int w = client.right - client.left;
+    int h = 22;
+    MoveWindow(SoftkeyBar, 0, (client.bottom - client.top) - h, w, h, TRUE);
+    SendMessage(SoftkeyBar, TB_SETBUTTONWIDTH, 0, MAKELPARAM(w / 2, w / 2));
+    InvalidateRect(SoftkeyBar, 0, TRUE);
+}
+
+static void OnLeftSoftkey()
+{
+    PromptQuit();
+}
+
+static void OnRightSoftkey()
+{
+    FetchWeather();
 }
 
 static void CycleFocus(BOOL previous)
@@ -103,45 +194,204 @@ static void CycleFocus(BOOL previous)
     }
 }
 
+static LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg,
+                                         WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_KEYDOWN)
+    {
+        if (wParam == VK_UP)
+        {
+            CycleFocus(TRUE);
+            return 0;
+        }
+        if (wParam == VK_DOWN)
+        {
+            CycleFocus(FALSE);
+            return 0;
+        }
+        if (wParam == VK_F1)
+        {
+            OnLeftSoftkey();
+            return 0;
+        }
+        if (wParam == VK_F2)
+        {
+            OnRightSoftkey();
+            return 0;
+        }
+        if (wParam == VK_RETURN)
+        {
+            FetchWeather();
+            return 0;
+        }
+    }
+
+    if (hwnd == CityEdit && OrigCityEditProc)
+        return CallWindowProc(OrigCityEditProc, hwnd, msg, wParam, lParam);
+    if (hwnd == ProxyEdit && OrigProxyEditProc)
+        return CallWindowProc(OrigProxyEditProc, hwnd, msg, wParam, lParam);
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+}
+
+static bool IsEditControl(HWND hwnd)
+{
+    return hwnd == CityEdit || hwnd == ProxyEdit;
+}
+
 static bool HandleSmartphoneKeyDown(WPARAM key)
 {
     HWND focused = GetFocus();
 
+    if (key == VK_F1)
+    {
+        OnLeftSoftkey();
+        return true;
+    }
+    if (key == VK_F2)
+    {
+        OnRightSoftkey();
+        return true;
+    }
     if (key == VK_TAB)
     {
         CycleFocus((GetKeyState(VK_SHIFT) & 0x8000) != 0);
         return true;
     }
-
     if (key == VK_RETURN)
     {
-        if (focused == GetButton)
+        if (focused == FetchButton)
         {
-            SendMessage(GetButton, BM_CLICK, 0, 0);
+            FetchWeather();
             return true;
         }
-        if (focused == CityEdit || focused == ProxyEdit)
+        if (IsEditControl(focused))
         {
-            SearchWeather();
+            FetchWeather();
             return true;
         }
     }
-
+    if (key == VK_UP)
+    {
+        if (focused == ForecastList)
+        {
+            int cur = (int)SendMessage(ForecastList, LB_GETCURSEL, 0, 0);
+            if (cur != LB_ERR && cur > 0)
+            {
+                SendMessage(ForecastList, LB_SETCURSEL, cur - 1, 0);
+                return true;
+            }
+        }
+        CycleFocus(TRUE);
+        return true;
+    }
+    if (key == VK_DOWN)
+    {
+        if (focused == ForecastList)
+        {
+            int count = (int)SendMessage(ForecastList, LB_GETCOUNT, 0, 0);
+            int cur = (int)SendMessage(ForecastList, LB_GETCURSEL, 0, 0);
+            if (cur != LB_ERR && cur + 1 < count)
+            {
+                SendMessage(ForecastList, LB_SETCURSEL, cur + 1, 0);
+                return true;
+            }
+        }
+        CycleFocus(FALSE);
+        return true;
+    }
     if (!IsEditControl(focused))
     {
-        if (key == VK_RIGHT || key == VK_DOWN)
+        if (key == VK_RIGHT)
         {
             CycleFocus(FALSE);
             return true;
         }
-        if (key == VK_LEFT || key == VK_UP)
+        if (key == VK_LEFT)
         {
             CycleFocus(TRUE);
             return true;
         }
     }
-
     return false;
+}
+
+static void PromptQuit()
+{
+    if (MessageBox(MainWindow, TEXT("Quit Weather Native?"), TEXT("Weather"),
+                   MB_YESNO | MB_ICONQUESTION) == IDYES)
+    {
+        DestroyWindow(MainWindow);
+    }
+}
+
+static void AddForecastLine(const std::string& line)
+{
+    if (line.empty()) return;
+    TString wideLine(Utf8ToWide(line));
+    SendMessage(ForecastList, LB_ADDSTRING, 0, (LPARAM)wideLine.c_str());
+}
+
+static void FetchWeather()
+{
+    try
+    {
+        CurrentCity = WideToUtf8(ReadControl(CityEdit));
+        CurrentProxy = WideToUtf8(ReadControl(ProxyEdit));
+        if (CurrentCity.empty()) CurrentCity = "Amman";
+        if (CurrentProxy.empty()) CurrentProxy = DefaultTlspProxy;
+
+        Storage::SaveCity(CurrentCity);
+        Storage::SaveProxy(CurrentProxy);
+
+        SetStatus("Fetching weather...");
+        SendMessage(ForecastList, LB_RESETCONTENT, 0, 0);
+
+        WeatherReport report = LoadWeather(CurrentProxy, CurrentCity);
+
+        std::string header = report.place.empty() ? CurrentCity : report.place;
+        if (!report.temperature.empty()) header += " - " + report.temperature;
+        if (!report.condition.empty()) header += " (" + report.condition + ")";
+        AddForecastLine(header);
+
+        std::string details;
+        if (!report.feelsLike.empty()) details += "Feels: " + report.feelsLike;
+        if (!report.humidity.empty())
+        {
+            if (!details.empty()) details += " | ";
+            details += "Hum: " + report.humidity;
+        }
+        if (!report.wind.empty())
+        {
+            if (!details.empty()) details += " | ";
+            details += "Wind: " + report.wind;
+        }
+        if (!details.empty()) AddForecastLine(details);
+
+        int count = report.dayCount;
+        if (count < 0) count = 0;
+        if (count > 5) count = 5;
+
+        int i = 0;
+        for (i = 0; i < count; ++i)
+        {
+            const ForecastDay& day = report.days[i];
+            std::string dayLine;
+            if (!day.date.empty()) dayLine += day.date + ": ";
+            if (!day.summary.empty()) dayLine += day.summary + " ";
+            if (!day.minimum.empty() || !day.maximum.empty())
+                dayLine += "(" + day.minimum + ".." + day.maximum + ")";
+            AddForecastLine(dayLine);
+        }
+
+        if ((int)SendMessage(ForecastList, LB_GETCOUNT, 0, 0) > 0)
+            SendMessage(ForecastList, LB_SETCURSEL, 0, 0);
+
+        SetStatus("Updated: " + (report.place.empty() ? CurrentCity : report.place));
+    }
+    catch (const std::string& error)
+    {
+        SetStatus(error);
+    }
 }
 
 static void Layout(HWND window)
@@ -150,75 +400,66 @@ static void Layout(HWND window)
     GetClientRect(window, &client);
     int width = client.right - client.left;
     int height = client.bottom - client.top;
-    int margin = 3;
+    int margin = 2;
+    int editHeight = 19;
+    int softHeight = 22;
 
-    MoveWindow(CityEdit, margin, margin, width - 54, 20, TRUE);
-    MoveWindow(GetButton, width - 48, margin, 45, 20, TRUE);
-    MoveWindow(ProxyEdit, margin, 26, width - margin * 2, 20, TRUE);
-    MoveWindow(StatusText, margin, 49, width - margin * 2, 20, TRUE);
-    MoveWindow(CurrentText, margin, 71, width - margin * 2, 48, TRUE);
-    MoveWindow(ForecastText, margin, 121, width - margin * 2,
-               height - 144, TRUE);
-    MoveWindow(AttributionText, margin, height - 20,
-               width - margin * 2, 17, TRUE);
+    if (SoftkeyBar != 0)
+    {
+        MoveWindow(SoftkeyBar, 0, height - softHeight, width, softHeight, TRUE);
+        SendMessage(SoftkeyBar, TB_SETBUTTONWIDTH, 0,
+                    MAKELPARAM(width / 2, width / 2));
+    }
+
+    MoveWindow(CityLabel, margin, 2, width - margin * 2, 14, TRUE);
+    MoveWindow(CityEdit, margin, 17, width - margin * 2, editHeight, TRUE);
+    MoveWindow(ProxyLabel, margin, 38, width - margin * 2, 14, TRUE);
+    MoveWindow(ProxyEdit, margin, 53, width - margin * 2, editHeight, TRUE);
+    MoveWindow(FetchButton, margin, 75, width - margin * 2, 20, TRUE);
+    MoveWindow(StatusText, margin, 97, width - margin * 2, 16, TRUE);
+
+    int listTop = 115;
+    int listBottom = height - softHeight - 2;
+    if (listBottom < listTop + 24) listBottom = listTop + 24;
+    MoveWindow(ForecastList, margin, listTop, width - margin * 2,
+               listBottom - listTop, TRUE);
 }
 
-static void SetStatus(const std::string& value)
+static void CreateControls(HWND window)
 {
-    std::wstring wide = Utf8ToWide(value);
-    SetWindowText(StatusText, wide.c_str());
-}
+    CityLabel = AddControl(TEXT("STATIC"), TEXT("City"), SS_LEFT,
+                           ID_CITY_LABEL, window);
+    CityEdit = AddControl(TEXT("EDIT"), TEXT(""), WS_BORDER | ES_AUTOHSCROLL |
+                          WS_TABSTOP, ID_CITY_EDIT, window);
+    ProxyLabel = AddControl(TEXT("STATIC"), TEXT("TLSP proxy (127.0.0.1:80)"),
+                            SS_LEFT, ID_PROXY_LABEL, window);
+    ProxyEdit = AddControl(TEXT("EDIT"), TEXT(""), WS_BORDER | ES_AUTOHSCROLL |
+                           WS_TABSTOP, ID_PROXY_EDIT, window);
+    FetchButton = AddControl(TEXT("BUTTON"), TEXT("Fetch"), BS_PUSHBUTTON |
+                             WS_TABSTOP, ID_FETCH_BTN, window);
+    StatusText = AddControl(TEXT("STATIC"), TEXT("Ready"), SS_LEFT,
+                            ID_STATUS_TEXT, window);
+    ForecastList = AddControl(TEXT("LISTBOX"), TEXT(""), LBS_NOTIFY |
+                              LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL |
+                              WS_TABSTOP, ID_FORECAST_LIST, window);
 
-static void SearchWeather()
-{
-    try
-    {
-        std::string city = WideToUtf8(ReadControl(CityEdit));
-        std::string proxy = WideToUtf8(ReadControl(ProxyEdit));
-        SetStatus("Loading weather...");
-        SetWindowText(CurrentText, TEXT(""));
-        SetWindowText(ForecastText, TEXT(""));
-        UpdateWindow(MainWindow);
+    OrigCityEditProc = (WNDPROC)SetWindowLong(CityEdit, GWL_WNDPROC,
+                                              (LONG)EditSubclassProc);
+    OrigProxyEditProc = (WNDPROC)SetWindowLong(ProxyEdit, GWL_WNDPROC,
+                                               (LONG)EditSubclassProc);
 
-        Storage::SaveCity(city);
-        Storage::SaveProxy(proxy);
-        WeatherReport report = LoadWeather(proxy, city);
+    std::string city = Storage::LoadCity();
+    std::string proxy = Storage::LoadProxy();
+    if (city.empty()) city = CurrentCity;
+    if (proxy.empty()) proxy = DefaultTlspProxy;
+    CurrentCity = city;
+    CurrentProxy = proxy;
 
-        std::wstring current = Utf8ToWide(report.place);
-        current += TEXT("\r\n");
-        current += Utf8ToWide(report.condition);
-        current += TEXT("  ");
-        current += Utf8ToWide(report.temperature);
-        current += TEXT(" C\r\nFeels ");
-        current += Utf8ToWide(report.feelsLike);
-        current += TEXT(" C  Humidity ");
-        current += Utf8ToWide(report.humidity);
-        current += TEXT("%  Wind ");
-        current += Utf8ToWide(report.wind);
-        current += TEXT(" km/h");
-        SetWindowText(CurrentText, current.c_str());
-
-        std::wstring forecast;
-        for (int i = 0; i < report.dayCount; ++i)
-        {
-            std::string date = report.days[i].date;
-            if (date.size() >= 10) date = date.substr(5, 5);
-            forecast += Utf8ToWide(date);
-            forecast += TEXT("  ");
-            forecast += Utf8ToWide(report.days[i].summary);
-            forecast += TEXT("  ");
-            forecast += Utf8ToWide(report.days[i].minimum);
-            forecast += TEXT("/");
-            forecast += Utf8ToWide(report.days[i].maximum);
-            forecast += TEXT(" C\r\n");
-        }
-        SetWindowText(ForecastText, forecast.c_str());
-        SetStatus("Updated.");
-    }
-    catch (const std::string& error)
-    {
-        SetStatus(error);
-    }
+    SetWindowText(CityEdit, Utf8ToWide(CurrentCity).c_str());
+    SetWindowText(ProxyEdit, Utf8ToWide(CurrentProxy).c_str());
+    Layout(window);
+    UpdateSoftkeys();
+    if (CityEdit) SetFocus(CityEdit);
 }
 
 static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
@@ -227,56 +468,85 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
     switch (message)
     {
     case WM_CREATE:
-        CityEdit = AddControl(TEXT("EDIT"), TEXT(""),
-            WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, ID_CITY, window);
-        GetButton = AddControl(TEXT("BUTTON"), TEXT("Get"),
-            BS_PUSHBUTTON | WS_TABSTOP, ID_GET_WEATHER, window);
-        ProxyEdit = AddControl(TEXT("EDIT"), TEXT("http://127.0.0.1:80"),
-            WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, ID_PROXY, window);
-        StatusText = AddControl(TEXT("STATIC"),
-            TEXT("Use D-pad/keys, Enter to fetch."), SS_LEFT, ID_STATUS, window);
-        CurrentText = AddControl(TEXT("STATIC"), TEXT(""),
-            SS_LEFT, ID_CURRENT, window);
-        ForecastText = AddControl(TEXT("STATIC"), TEXT(""),
-            SS_LEFT, ID_FORECAST, window);
-        AttributionText = AddControl(TEXT("STATIC"),
-            TEXT("Weather data: Open-Meteo"), SS_LEFT, ID_ATTRIBUTION, window);
-        try
-        {
-            std::string city = Storage::LoadCity();
-            std::string proxy = Storage::LoadProxy();
-            if (!city.empty())
-            {
-                std::wstring wideCity = Utf8ToWide(city);
-                SetWindowText(CityEdit, wideCity.c_str());
-            }
-            std::wstring wideProxy = Utf8ToWide(proxy);
-            SetWindowText(ProxyEdit, wideProxy.c_str());
-        }
+        MainWindow = window;
+        HideCloseButton(window);
+        CreateBottomSoftkeyBar(window);
+        RegisterHotKey(window, HOTKEY_SOFT_LEFT, 0, VK_F1);
+        RegisterHotKey(window, HOTKEY_SOFT_RIGHT, 0, VK_F2);
+        try { CreateControls(window); }
         catch (const std::string& error)
         {
-            SetStatus(error);
+            MessageBox(window, Utf8ToWide(error).c_str(), TEXT("Weather"),
+                       MB_OK | MB_ICONERROR);
+            return -1;
         }
-        Layout(window);
-        if (CityEdit) SetFocus(CityEdit);
         return 0;
 
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) != WA_INACTIVE)
+            HideCloseButton(window);
+        break;
+
     case WM_SIZE:
-        Layout(window);
+        if (CityEdit != 0) Layout(window);
         return 0;
+
+    case WM_HOTKEY:
+        if (wParam == HOTKEY_SOFT_LEFT || wParam == VK_F1 ||
+            LOWORD(lParam) == VK_F1)
+        {
+            OnLeftSoftkey();
+            return 0;
+        }
+        if (wParam == HOTKEY_SOFT_RIGHT || wParam == VK_F2 ||
+            LOWORD(lParam) == VK_F2)
+        {
+            OnRightSoftkey();
+            return 0;
+        }
+        break;
 
     case WM_KEYDOWN:
         if (HandleSmartphoneKeyDown(wParam))
             return 0;
         break;
 
+    case WM_NOTIFY:
+        {
+            NMHDR* hdr = (NMHDR*)lParam;
+            if (hdr && hdr->hwndFrom == SoftkeyBar && hdr->code == NM_CLICK)
+            {
+                NMMOUSE* nm = (NMMOUSE*)lParam;
+                if (nm->dwItemSpec == ID_SOFT_LEFT)
+                {
+                    OnLeftSoftkey();
+                    return TRUE;
+                }
+                if (nm->dwItemSpec == ID_SOFT_RIGHT)
+                {
+                    OnRightSoftkey();
+                    return TRUE;
+                }
+            }
+        }
+        break;
+
     case WM_COMMAND:
-        if (LOWORD(wParam) == ID_GET_WEATHER &&
-            HIWORD(wParam) == BN_CLICKED)
-            SearchWeather();
+        if (LOWORD(wParam) == ID_SOFT_LEFT)
+        {
+            OnLeftSoftkey();
+            return 0;
+        }
+        if (LOWORD(wParam) == ID_SOFT_RIGHT || LOWORD(wParam) == ID_FETCH_BTN)
+        {
+            OnRightSoftkey();
+            return 0;
+        }
         return 0;
 
     case WM_DESTROY:
+        UnregisterHotKey(window, HOTKEY_SOFT_LEFT);
+        UnregisterHotKey(window, HOTKEY_SOFT_RIGHT);
         PostQuitMessage(0);
         return 0;
     }
@@ -294,22 +564,21 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPTSTR, int showCommand)
     windowClass.hCursor = LoadCursor(0, IDC_ARROW);
     windowClass.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     windowClass.lpszClassName = WindowClassName;
-    if (!RegisterClass(&windowClass)) return 1;
+    if (!RegisterClass(&windowClass))
+        return 1;
 
     int width = GetSystemMetrics(SM_CXSCREEN);
     int height = GetSystemMetrics(SM_CYSCREEN);
-    MainWindow = CreateWindow(WindowClassName, TEXT("Weather"),
-        WS_VISIBLE | WS_CAPTION | WS_SYSMENU, 0, 0, width, height,
-        0, 0, instance, 0);
-    if (MainWindow == 0) return 1;
-    ShowWindow(MainWindow, showCommand);
-    UpdateWindow(MainWindow);
+    HWND window = CreateWindow(WindowClassName, TEXT("Weather Native"),
+                               WS_VISIBLE | WS_CAPTION,
+                               0, 0, width, height, 0, 0, instance, 0);
+    if (window == 0) return 1;
+    ShowWindow(window, showCommand);
+    UpdateWindow(window);
 
     MSG message;
     while (GetMessage(&message, 0, 0, 0) > 0)
     {
-        if (message.message == WM_KEYDOWN && HandleSmartphoneKeyDown(message.wParam))
-            continue;
         TranslateMessage(&message);
         DispatchMessage(&message);
     }
