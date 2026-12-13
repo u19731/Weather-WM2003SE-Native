@@ -295,14 +295,16 @@ WeatherReport LoadWeather(const std::string& proxy, const std::string& city)
         longitude.GetType() != JsonValue::Number)
         throw std::string("Location lookup returned invalid coordinates.");
 
+    bool useFahrenheit = (unit == "F" || unit == "f");
     char query[512];
     sprintf(query,
         "/v1/forecast?latitude=%s&longitude=%s"
         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,"
         "weather_code,wind_speed_10m"
         "&daily=weather_code,temperature_2m_max,temperature_2m_min"
-        "&timezone=auto&forecast_days=5",
-        latitude.AsString().c_str(), longitude.AsString().c_str());
+        "&timezone=auto&forecast_days=5%s",
+        latitude.AsString().c_str(), longitude.AsString().c_str(),
+        useFahrenheit ? "&temperature_unit=fahrenheit" : "");
     JsonValue response = JsonValue::Parse(
         HttpGet(proxy, "api.open-meteo.com", query));
     const JsonValue& current = response.Get("current");
