@@ -24,7 +24,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Test portable JSON parser
         run: |
@@ -37,7 +38,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Download and install Windows Mobile 2003 Smartphone SDK
         shell: pwsh
@@ -111,7 +113,9 @@ jobs:
           }
 
           $media = Join-Path $env:RUNNER_TEMP "evc4-media"
-          if (Test-Path $media) { Remove-Item -Recurse -Force $media }
+          if (Test-Path $media) {
+            Remove-Item -Recurse -Force $media
+          }
           & $sevenZip x $installer "-o$media" -y
           if ($LASTEXITCODE -ne 0) {
             throw "Could not extract the eVC++ toolchain package."
@@ -130,7 +134,9 @@ jobs:
           }
 
           $sdkExtract = Join-Path $env:RUNNER_TEMP "evc4-standard-sdk"
-          if (Test-Path $sdkExtract) { Remove-Item -Recurse -Force $sdkExtract }
+          if (Test-Path $sdkExtract) {
+            Remove-Item -Recurse -Force $sdkExtract
+          }
           $process = Start-Process msiexec.exe -ArgumentList @(
             "/a", "`"$($standardSdk.FullName)`"", "/qn",
             "TARGETDIR=`"$sdkExtract`""
@@ -163,8 +169,10 @@ jobs:
           $smartphoneLib = Join-Path $smartphoneSdk "Lib\ARMV4"
           foreach ($path in @(
             $toolBin,
-            $standardInclude, $standardLib,
-            $smartphoneInclude, $smartphoneLib
+            $standardInclude,
+            $standardLib,
+            $smartphoneInclude,
+            $smartphoneLib
           )) {
             if (-not (Test-Path $path)) {
               throw "Expected ARMV4 toolchain/SDK directory is missing: $path"
@@ -176,14 +184,14 @@ jobs:
           "include=$smartphoneInclude;$standardInclude" >> $env:GITHUB_OUTPUT
           "lib=$smartphoneLib;$standardLib" >> $env:GITHUB_OUTPUT
 
-- name: Cache verified eVC++ 4 media
+      - name: Cache verified eVC++ 4 media
         if: always() && inputs.evc4_media_url == '' && steps.toolchain.outputs.media_verified == 'true' && steps.evc4-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/eVC4.exe
           key: evc4-ja-sp4-v1
 
-- name: Compile and link ARMV4 executable
+      - name: Compile and link ARMV4 executable
         shell: pwsh
         env:
           EVC_COMPILER: ${{ steps.toolchain.outputs.compiler }}
@@ -235,21 +243,21 @@ jobs:
           }
           Write-Host "Built $output"
 
-- name: Upload native ARM executable
+      - name: Upload native ARM executable
         uses: actions/upload-artifact@v4
         with:
           name: Weather-WM2003SE-Native
           path: ARMV4Rel/Weather.exe
           if-no-files-found: error
 
-- name: Publish tagged release
+      - name: Publish tagged release
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "${{ github.ref_name }}" ARMV4Rel/Weather.exe --title "${{ github.ref_name }}" --generate-notes
 
-- name: Publish manually requested release
+      - name: Publish manually requested release
         if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
         shell: pwsh
         env:
