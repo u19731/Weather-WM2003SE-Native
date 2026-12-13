@@ -27,6 +27,7 @@ struct WeatherReport
 };
 
 std::string WeatherCodeDescription(int code);
-WeatherReport LoadWeather(const std::string& proxy, const std::string& city);
+WeatherReport LoadWeather(const std::string& proxy, const std::string& city,
+                          const std::string& unit = "C");
 
 #endif
