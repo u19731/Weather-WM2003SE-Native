@@ -84,6 +84,7 @@ static WNDPROC OrigFetchButtonProc = 0;
 static WNDPROC OrigForecastListProc = 0;
 
 static bool MenuOpen = false;
+static bool QuittingPrompt = false;
 static std::string CurrentProxy = DefaultTlspProxy;
 static std::string CurrentCity = "Amman";
 
@@ -594,9 +595,12 @@ static void ShowAbout()
 
 static void PromptQuit()
 {
+    if (QuittingPrompt) return;
+    QuittingPrompt = true;
     int answer = ShowSystemDialog(TEXT("Quit Weather Native?"),
                                   TEXT("Weather"),
                                   MB_YESNO | MB_ICONQUESTION);
+    QuittingPrompt = false;
     if (answer == IDYES)
     {
         CloseActiveMenu();
@@ -805,8 +809,16 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
             if (hdr && hdr->hwndFrom == SoftkeyBar && hdr->code == NM_CLICK)
             {
                 NMMOUSE* nm = (NMMOUSE*)lParam;
-                if (RunCommandId((int)nm->dwItemSpec))
+                if (nm->dwItemSpec == 0)
+                {
+                    OnLeftSoftkey();
                     return TRUE;
+                }
+                if (nm->dwItemSpec == 1)
+                {
+                    OnRightSoftkey();
+                    return TRUE;
+                }
             }
         }
         break;
