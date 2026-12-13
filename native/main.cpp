@@ -12,6 +12,34 @@
 type_info::~type_info() {}
 #endif
 
+#ifndef VK_TSOFT1
+#define VK_TSOFT1 0x70
+#endif
+#ifndef VK_TSOFT2
+#define VK_TSOFT2 0x71
+#endif
+#ifndef VK_APP1
+#define VK_APP1 0xC1
+#endif
+#ifndef VK_APP2
+#define VK_APP2 0xC2
+#endif
+#ifndef VK_APP3
+#define VK_APP3 0xC3
+#endif
+#ifndef VK_APP4
+#define VK_APP4 0xC4
+#endif
+#ifndef SHCMBM_OVERRIDEKEY
+#define SHCMBM_OVERRIDEKEY (WM_USER + 403)
+#endif
+#ifndef SHMBOF_NODEFAULT
+#define SHMBOF_NODEFAULT 0x00000001
+#endif
+#ifndef SHMBOF_NOTIFY
+#define SHMBOF_NOTIFY 0x00000002
+#endif
+
 #include "WeatherApi.hpp"
 #include "Storage.hpp"
 
@@ -29,8 +57,10 @@ enum ControlId
     ID_SOFTKEY_BAR,
     ID_SOFT_LEFT,
     ID_SOFT_RIGHT,
-    HOTKEY_SOFT_LEFT = 1,
-    HOTKEY_SOFT_RIGHT = 2
+    ID_HK_LEFT_F1 = 311,
+    ID_HK_RIGHT_F2 = 312,
+    ID_MENU_FETCH = 401,
+    ID_MENU_ABOUT = 402
 };
 
 static const TCHAR* WindowClassName = TEXT("WeatherNativeWindow");
@@ -38,6 +68,7 @@ static const char* DefaultTlspProxy = "http://127.0.0.1:80";
 
 static HINSTANCE AppInstance;
 static HWND MainWindow;
+static HWND MenuBarHwnd = 0;
 static HWND SoftkeyBar;
 static HWND CityLabel;
 static HWND CityEdit;
@@ -49,16 +80,31 @@ static HWND ForecastList;
 
 static WNDPROC OrigCityEditProc = 0;
 static WNDPROC OrigProxyEditProc = 0;
+static WNDPROC OrigFetchButtonProc = 0;
+static WNDPROC OrigForecastListProc = 0;
 
+static bool MenuOpen = false;
 static std::string CurrentProxy = DefaultTlspProxy;
 static std::string CurrentCity = "Amman";
 
 static void Layout(HWND window);
 static void FetchWeather();
+static void ShowAbout();
 static void PromptQuit();
+static void UpdateSoftkeys();
+static void ForceFullScreenRedraw();
+static void UpdateButtonCursorHighlight(HWND focused);
 static void CycleFocus(BOOL previous);
 static void OnLeftSoftkey();
 static void OnRightSoftkey();
+static bool InterceptSoftkey(WPARAM key);
+static bool RunCommandId(int cmdId);
+static bool HandleSmartphoneKeyDown(WPARAM key);
+static void UnregisterSoftkeyHotkeys(HWND window);
+static void SetSoftkeyOverrides(HWND window, bool enabled);
+static void SetupSmartphoneSoftkeys(HWND window);
+static void CleanupSmartphoneSoftkeys(HWND window);
+static void CloseActiveMenu();
 
 static TString Utf8ToWide(const std::string& input)
 {
@@ -109,6 +155,18 @@ static void SetStatus(const std::string& value)
     {
         TString wide(Utf8ToWide(value));
         SetWindowText(StatusText, wide.c_str());
+        InvalidateRect(StatusText, 0, TRUE);
+        UpdateWindow(StatusText);
+    }
+}
+
+static void UpdateButtonCursorHighlight(HWND focused)
+{
+    if (FetchButton != 0)
+    {
+        SetWindowText(FetchButton,
+                      focused == FetchButton ? TEXT("[Fetch]") : TEXT("Fetch"));
+        InvalidateRect(FetchButton, 0, TRUE);
     }
 }
 
@@ -116,6 +174,41 @@ static void HideCloseButton(HWND window)
 {
     if (window != 0)
         SHDoneButton(window, SHDB_HIDE);
+}
+
+static void UnregisterSoftkeyHotkeys(HWND window)
+{
+    if (window == 0) return;
+    UnregisterHotKey(window, ID_SOFT_LEFT);
+    UnregisterHotKey(window, ID_SOFT_RIGHT);
+    UnregisterHotKey(window, ID_HK_LEFT_F1);
+    UnregisterHotKey(window, ID_HK_RIGHT_F2);
+}
+
+static void SetSoftkeyOverrides(HWND window, bool enabled)
+{
+    if (window == 0) return;
+
+    if (MenuBarHwnd != 0)
+    {
+        DWORD flag = enabled ? (SHMBOF_NODEFAULT | SHMBOF_NOTIFY) : 0;
+        SendMessage(MenuBarHwnd, SHCMBM_OVERRIDEKEY, VK_TSOFT1,
+                    MAKELPARAM(flag, SHMBOF_NODEFAULT | SHMBOF_NOTIFY));
+        SendMessage(MenuBarHwnd, SHCMBM_OVERRIDEKEY, VK_TSOFT2,
+                    MAKELPARAM(flag, SHMBOF_NODEFAULT | SHMBOF_NOTIFY));
+    }
+
+    if (enabled)
+    {
+        RegisterHotKey(window, ID_SOFT_LEFT, 0, VK_TSOFT1);
+        RegisterHotKey(window, ID_SOFT_RIGHT, 0, VK_TSOFT2);
+        RegisterHotKey(window, ID_HK_LEFT_F1, 0, VK_F1);
+        RegisterHotKey(window, ID_HK_RIGHT_F2, 0, VK_F2);
+    }
+    else
+    {
+        UnregisterSoftkeyHotkeys(window);
+    }
 }
 
 static void CreateBottomSoftkeyBar(HWND window)
@@ -144,21 +237,89 @@ static void CreateBottomSoftkeyBar(HWND window)
     btns[1].idCommand = ID_SOFT_RIGHT;
     btns[1].fsState = TBSTATE_ENABLED;
     btns[1].fsStyle = TBSTYLE_BUTTON;
-    btns[1].iString = (INT_PTR)TEXT("Fetch");
+    btns[1].iString = (INT_PTR)TEXT("Menu");
 
     SendMessage(SoftkeyBar, TB_ADDBUTTONS, 2, (LPARAM)btns);
 }
 
+static void SetupSmartphoneSoftkeys(HWND window)
+{
+    if (window == 0) return;
+
+    if (MenuBarHwnd == 0)
+    {
+        SHMENUBARINFO mbi;
+        ZeroMemory(&mbi, sizeof(mbi));
+        mbi.cbSize = sizeof(mbi);
+        mbi.hwndParent = window;
+        mbi.dwFlags = SHCMBF_EMPTYBAR;
+        if (SHCreateMenuBar(&mbi))
+            MenuBarHwnd = mbi.hwndMB;
+    }
+
+    CreateBottomSoftkeyBar(window);
+    SetSoftkeyOverrides(window, true);
+    UpdateSoftkeys();
+}
+
+static void CleanupSmartphoneSoftkeys(HWND window)
+{
+    SetSoftkeyOverrides(window, false);
+    if (MenuBarHwnd != 0)
+    {
+        DestroyWindow(MenuBarHwnd);
+        MenuBarHwnd = 0;
+    }
+    if (SoftkeyBar != 0)
+    {
+        DestroyWindow(SoftkeyBar);
+        SoftkeyBar = 0;
+    }
+}
+
+static void CloseActiveMenu()
+{
+    if (MenuOpen && MainWindow != 0)
+    {
+        SendMessage(MainWindow, WM_CANCELMODE, 0, 0);
+        MenuOpen = false;
+    }
+}
+
 static void UpdateSoftkeys()
 {
-    if (SoftkeyBar == 0) return;
+    if (SoftkeyBar == 0 || MainWindow == 0) return;
     RECT client;
     GetClientRect(MainWindow, &client);
     int w = client.right - client.left;
     int h = 22;
     MoveWindow(SoftkeyBar, 0, (client.bottom - client.top) - h, w, h, TRUE);
     SendMessage(SoftkeyBar, TB_SETBUTTONWIDTH, 0, MAKELPARAM(w / 2, w / 2));
+    ShowWindow(SoftkeyBar, SW_SHOW);
     InvalidateRect(SoftkeyBar, 0, TRUE);
+    UpdateWindow(SoftkeyBar);
+}
+
+static void ForceFullScreenRedraw()
+{
+    if (MainWindow == 0 || !IsWindow(MainWindow)) return;
+    Layout(MainWindow);
+    UpdateSoftkeys();
+    RedrawWindow(MainWindow, 0, 0,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+static int ShowSystemDialog(const TCHAR* text, const TCHAR* caption, UINT type)
+{
+    CloseActiveMenu();
+    SetSoftkeyOverrides(MainWindow, false);
+    int result = MessageBox(MainWindow, text, caption, type);
+    if (IsWindow(MainWindow))
+    {
+        SetSoftkeyOverrides(MainWindow, true);
+        ForceFullScreenRedraw();
+    }
+    return result;
 }
 
 static void OnLeftSoftkey()
@@ -168,37 +329,153 @@ static void OnLeftSoftkey()
 
 static void OnRightSoftkey()
 {
-    FetchWeather();
+    if (MainWindow == 0 || MenuOpen) return;
+    HMENU menu = CreatePopupMenu();
+    if (menu == 0) return;
+
+    AppendMenu(menu, MF_STRING, ID_MENU_FETCH, TEXT("Fetch Weather"));
+    AppendMenu(menu, MF_STRING, ID_MENU_ABOUT, TEXT("About"));
+
+    RECT client;
+    GetClientRect(MainWindow, &client);
+    POINT pt;
+    pt.x = client.right - 2;
+    pt.y = client.bottom - 24;
+    ClientToScreen(MainWindow, &pt);
+
+    MenuOpen = true;
+    SetStatus("Menu open...");
+    TrackPopupMenu(menu, TPM_RIGHTALIGN | TPM_BOTTOMALIGN,
+                   pt.x, pt.y, 0, MainWindow, 0);
+    MenuOpen = false;
+    DestroyMenu(menu);
+    UpdateSoftkeys();
+}
+
+static bool InterceptSoftkey(WPARAM key)
+{
+    if (key == VK_TSOFT1 || key == VK_F1 || key == VK_APP1 || key == VK_APP2)
+    {
+        OnLeftSoftkey();
+        return true;
+    }
+    if (key == VK_TSOFT2 || key == VK_F2 || key == VK_APP3 || key == VK_APP4)
+    {
+        OnRightSoftkey();
+        return true;
+    }
+    return false;
+}
+
+static bool RunCommandId(int cmdId)
+{
+    switch (cmdId)
+    {
+    case ID_SOFT_LEFT:
+    case ID_HK_LEFT_F1:
+        OnLeftSoftkey();
+        return true;
+    case ID_SOFT_RIGHT:
+    case ID_HK_RIGHT_F2:
+        OnRightSoftkey();
+        return true;
+    case ID_MENU_FETCH:
+    case ID_FETCH_BTN:
+        MenuOpen = false;
+        FetchWeather();
+        return true;
+    case ID_MENU_ABOUT:
+        MenuOpen = false;
+        ShowAbout();
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void BuildFocusOrder(std::vector<HWND>& out)
+{
+    out.clear();
+    HWND candidates[4] = { CityEdit, ProxyEdit, FetchButton, ForecastList };
+    int i = 0;
+    for (i = 0; i < 4; ++i)
+    {
+        HWND h = candidates[i];
+        if (h != 0 && IsWindowVisible(h) && IsWindowEnabled(h))
+            out.push_back(h);
+    }
 }
 
 static void CycleFocus(BOOL previous)
 {
+    std::vector<HWND> order;
+    BuildFocusOrder(order);
+    if (order.empty()) return;
+
     HWND current = GetFocus();
-    if (!current || !IsChild(MainWindow, current))
+    int found = -1;
+    size_t i = 0;
+    for (i = 0; i < order.size(); ++i)
     {
-        if (CityEdit && IsWindowVisible(CityEdit)) SetFocus(CityEdit);
-        return;
+        if (order[i] == current)
+        {
+            found = (int)i;
+            break;
+        }
     }
 
-    HWND next = GetNextDlgTabItem(MainWindow, current, previous);
-    int safety = 0;
-    while (next && next != current && safety < 24)
+    int n = (int)order.size();
+    int nextIdx = 0;
+    if (found < 0)
+        nextIdx = previous ? (n - 1) : 0;
+    else if (previous)
+        nextIdx = (found - 1 + n) % n;
+    else
+        nextIdx = (found + 1) % n;
+
+    SetFocus(order[nextIdx]);
+    UpdateButtonCursorHighlight(order[nextIdx]);
+}
+
+static LRESULT CALLBACK ButtonSubclassProc(HWND hwnd, UINT msg,
+                                           WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_SETFOCUS)
+        UpdateButtonCursorHighlight(hwnd);
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
     {
-        if (IsWindowVisible(next) && IsWindowEnabled(next))
+        if (InterceptSoftkey(wParam))
+            return 0;
+        if (wParam == VK_RETURN || wParam == VK_SPACE)
         {
-            SetFocus(next);
-            return;
+            RunCommandId(GetDlgCtrlID(hwnd));
+            return 0;
         }
-        next = GetNextDlgTabItem(MainWindow, next, previous);
-        ++safety;
+        if (wParam == VK_UP || wParam == VK_LEFT)
+        {
+            CycleFocus(TRUE);
+            return 0;
+        }
+        if (wParam == VK_DOWN || wParam == VK_RIGHT)
+        {
+            CycleFocus(FALSE);
+            return 0;
+        }
     }
+    if (OrigFetchButtonProc)
+        return CallWindowProc(OrigFetchButtonProc, hwnd, msg, wParam, lParam);
+    return DefWindowProc(hwnd, msg, wParam, lParam);
 }
 
 static LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg,
                                          WPARAM wParam, LPARAM lParam)
 {
-    if (msg == WM_KEYDOWN)
+    if (msg == WM_SETFOCUS)
+        UpdateButtonCursorHighlight(hwnd);
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
     {
+        if (InterceptSoftkey(wParam))
+            return 0;
         if (wParam == VK_UP)
         {
             CycleFocus(TRUE);
@@ -207,16 +484,6 @@ static LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg,
         if (wParam == VK_DOWN)
         {
             CycleFocus(FALSE);
-            return 0;
-        }
-        if (wParam == VK_F1)
-        {
-            OnLeftSoftkey();
-            return 0;
-        }
-        if (wParam == VK_F2)
-        {
-            OnRightSoftkey();
             return 0;
         }
         if (wParam == VK_RETURN)
@@ -233,6 +500,16 @@ static LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg,
     return DefWindowProc(hwnd, msg, wParam, lParam);
 }
 
+static LRESULT CALLBACK ListSubclassProc(HWND hwnd, UINT msg,
+                                         WPARAM wParam, LPARAM lParam)
+{
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && InterceptSoftkey(wParam))
+        return 0;
+    if (OrigForecastListProc)
+        return CallWindowProc(OrigForecastListProc, hwnd, msg, wParam, lParam);
+    return DefWindowProc(hwnd, msg, wParam, lParam);
+}
+
 static bool IsEditControl(HWND hwnd)
 {
     return hwnd == CityEdit || hwnd == ProxyEdit;
@@ -240,31 +517,24 @@ static bool IsEditControl(HWND hwnd)
 
 static bool HandleSmartphoneKeyDown(WPARAM key)
 {
+    if (InterceptSoftkey(key))
+        return true;
+
     HWND focused = GetFocus();
 
-    if (key == VK_F1)
-    {
-        OnLeftSoftkey();
-        return true;
-    }
-    if (key == VK_F2)
-    {
-        OnRightSoftkey();
-        return true;
-    }
     if (key == VK_TAB)
     {
         CycleFocus((GetKeyState(VK_SHIFT) & 0x8000) != 0);
         return true;
     }
-    if (key == VK_RETURN)
+    if (key == VK_RETURN || key == VK_SPACE)
     {
         if (focused == FetchButton)
         {
             FetchWeather();
             return true;
         }
-        if (IsEditControl(focused))
+        if (key == VK_RETURN && IsEditControl(focused))
         {
             FetchWeather();
             return true;
@@ -315,11 +585,22 @@ static bool HandleSmartphoneKeyDown(WPARAM key)
     return false;
 }
 
+static void ShowAbout()
+{
+    ShowSystemDialog(TEXT("Weather Native\r\nWM2003SE / Smartphone"),
+                     TEXT("About Weather"), MB_OK | MB_ICONINFORMATION);
+    SetStatus("About shown.");
+}
+
 static void PromptQuit()
 {
-    if (MessageBox(MainWindow, TEXT("Quit Weather Native?"), TEXT("Weather"),
-                   MB_YESNO | MB_ICONQUESTION) == IDYES)
+    int answer = ShowSystemDialog(TEXT("Quit Weather Native?"),
+                                  TEXT("Weather"),
+                                  MB_YESNO | MB_ICONQUESTION);
+    if (answer == IDYES)
     {
+        CloseActiveMenu();
+        CleanupSmartphoneSoftkeys(MainWindow);
         DestroyWindow(MainWindow);
     }
 }
@@ -447,6 +728,10 @@ static void CreateControls(HWND window)
                                               (LONG)EditSubclassProc);
     OrigProxyEditProc = (WNDPROC)SetWindowLong(ProxyEdit, GWL_WNDPROC,
                                                (LONG)EditSubclassProc);
+    OrigFetchButtonProc = (WNDPROC)SetWindowLong(FetchButton, GWL_WNDPROC,
+                                                 (LONG)ButtonSubclassProc);
+    OrigForecastListProc = (WNDPROC)SetWindowLong(ForecastList, GWL_WNDPROC,
+                                                  (LONG)ListSubclassProc);
 
     std::string city = Storage::LoadCity();
     std::string proxy = Storage::LoadProxy();
@@ -459,6 +744,7 @@ static void CreateControls(HWND window)
     SetWindowText(ProxyEdit, Utf8ToWide(CurrentProxy).c_str());
     Layout(window);
     UpdateSoftkeys();
+    UpdateButtonCursorHighlight(CityEdit);
     if (CityEdit) SetFocus(CityEdit);
 }
 
@@ -470,21 +756,29 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
     case WM_CREATE:
         MainWindow = window;
         HideCloseButton(window);
-        CreateBottomSoftkeyBar(window);
-        RegisterHotKey(window, HOTKEY_SOFT_LEFT, 0, VK_F1);
-        RegisterHotKey(window, HOTKEY_SOFT_RIGHT, 0, VK_F2);
+        SetupSmartphoneSoftkeys(window);
         try { CreateControls(window); }
         catch (const std::string& error)
         {
-            MessageBox(window, Utf8ToWide(error).c_str(), TEXT("Weather"),
-                       MB_OK | MB_ICONERROR);
+            CleanupSmartphoneSoftkeys(window);
+            ShowSystemDialog(Utf8ToWide(error).c_str(), TEXT("Weather"),
+                             MB_OK | MB_ICONERROR);
             return -1;
         }
         return 0;
 
     case WM_ACTIVATE:
         if (LOWORD(wParam) != WA_INACTIVE)
+        {
             HideCloseButton(window);
+            SetSoftkeyOverrides(window, true);
+            ForceFullScreenRedraw();
+        }
+        else
+        {
+            CloseActiveMenu();
+            SetSoftkeyOverrides(window, false);
+        }
         break;
 
     case WM_SIZE:
@@ -492,21 +786,15 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
         return 0;
 
     case WM_HOTKEY:
-        if (wParam == HOTKEY_SOFT_LEFT || wParam == VK_F1 ||
-            LOWORD(lParam) == VK_F1)
-        {
-            OnLeftSoftkey();
+        if (RunCommandId((int)wParam))
             return 0;
-        }
-        if (wParam == HOTKEY_SOFT_RIGHT || wParam == VK_F2 ||
-            LOWORD(lParam) == VK_F2)
-        {
-            OnRightSoftkey();
+        if (InterceptSoftkey((WPARAM)LOWORD(lParam)) ||
+            InterceptSoftkey((WPARAM)HIWORD(lParam)))
             return 0;
-        }
         break;
 
     case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
         if (HandleSmartphoneKeyDown(wParam))
             return 0;
         break;
@@ -517,36 +805,20 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
             if (hdr && hdr->hwndFrom == SoftkeyBar && hdr->code == NM_CLICK)
             {
                 NMMOUSE* nm = (NMMOUSE*)lParam;
-                if (nm->dwItemSpec == ID_SOFT_LEFT)
-                {
-                    OnLeftSoftkey();
+                if (RunCommandId((int)nm->dwItemSpec))
                     return TRUE;
-                }
-                if (nm->dwItemSpec == ID_SOFT_RIGHT)
-                {
-                    OnRightSoftkey();
-                    return TRUE;
-                }
             }
         }
         break;
 
     case WM_COMMAND:
-        if (LOWORD(wParam) == ID_SOFT_LEFT)
-        {
-            OnLeftSoftkey();
+        if (RunCommandId((int)LOWORD(wParam)))
             return 0;
-        }
-        if (LOWORD(wParam) == ID_SOFT_RIGHT || LOWORD(wParam) == ID_FETCH_BTN)
-        {
-            OnRightSoftkey();
-            return 0;
-        }
         return 0;
 
     case WM_DESTROY:
-        UnregisterHotKey(window, HOTKEY_SOFT_LEFT);
-        UnregisterHotKey(window, HOTKEY_SOFT_RIGHT);
+        CloseActiveMenu();
+        CleanupSmartphoneSoftkeys(window);
         PostQuitMessage(0);
         return 0;
     }
