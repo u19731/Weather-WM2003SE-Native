@@ -4,6 +4,9 @@
 #ifndef I_IMAGENONE
 #define I_IMAGENONE (-2)
 #endif
+#ifndef TBIF_TEXT
+#define TBIF_TEXT 0x00000002
+#endif
 
 #include <aygshell.h>
 #include <tchar.h>
@@ -66,9 +69,8 @@ enum ControlId
     ID_FETCH_BTN,
     ID_STATUS_TEXT,
     ID_FORECAST_BOX,
-    ID_SOFTKEY_BAR,
-    ID_SOFT_LEFT,
-    ID_SOFT_RIGHT,
+    ID_SOFT_LEFT = 301,
+    ID_SOFT_RIGHT = 302,
     ID_HK_LEFT_F1 = 311,
     ID_HK_RIGHT_F2 = 312,
     ID_MENU_FETCH = 401,
@@ -81,7 +83,7 @@ static const char* DefaultTlspProxy = "http://127.0.0.1:80";
 
 static HINSTANCE AppInstance;
 static HWND MainWindow;
-static HWND SoftkeyBar = 0;
+static HWND MenuBarHwnd = 0;
 static HWND CityLabel;
 static HWND CityEdit;
 static HWND ProxyLabel;
@@ -103,6 +105,7 @@ static WNDPROC OrigForecastBoxProc = 0;
 static bool MenuOpen = false;
 static bool QuittingPrompt = false;
 static bool InSettingsView = false;
+static bool SoftkeyButtonsInserted = false;
 static std::string CurrentProxy = DefaultTlspProxy;
 static std::string CurrentCity = "Amman";
 static std::string CurrentUnit = "C";
@@ -276,12 +279,12 @@ static void SetSoftkeyOverrides(HWND window, bool enabled)
 {
     if (window == 0) return;
 
-    if (SoftkeyBar != 0)
+    if (MenuBarHwnd != 0)
     {
         DWORD flag = enabled ? (SHMBOF_NODEFAULT | SHMBOF_NOTIFY) : 0;
-        SendMessage(SoftkeyBar, SHCMBM_OVERRIDEKEY, VK_TSOFT1,
+        SendMessage(MenuBarHwnd, SHCMBM_OVERRIDEKEY, VK_TSOFT1,
                     MAKELPARAM(flag, SHMBOF_NODEFAULT | SHMBOF_NOTIFY));
-        SendMessage(SoftkeyBar, SHCMBM_OVERRIDEKEY, VK_TSOFT2,
+        SendMessage(MenuBarHwnd, SHCMBM_OVERRIDEKEY, VK_TSOFT2,
                     MAKELPARAM(flag, SHMBOF_NODEFAULT | SHMBOF_NOTIFY));
     }
 
@@ -298,42 +301,49 @@ static void SetSoftkeyOverrides(HWND window, bool enabled)
     }
 }
 
-static void CreateBottomSoftkeyBar(HWND window)
+static void EnsureMenuBarButtons(HWND menuBar)
 {
-    InitCommonControls();
-    SoftkeyBar = CreateWindowEx(
-        0, TOOLBARCLASSNAME, TEXT(""),
-        WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | CCS_BOTTOM |
-        CCS_NOPARENTALIGN | CCS_NORESIZE,
-        0, 0, 100, 22, window, (HMENU)ID_SOFTKEY_BAR, AppInstance, 0);
-    if (SoftkeyBar == 0) return;
+    if (menuBar == 0 || SoftkeyButtonsInserted) return;
 
-    SendMessage(SoftkeyBar, TB_BUTTONSTRUCTSIZE, (WPARAM)sizeof(TBBUTTON), 0);
-    SendMessage(SoftkeyBar, TB_SETBITMAPSIZE, 0, MAKELPARAM(0, 0));
+    TBBUTTON leftBtn;
+    ZeroMemory(&leftBtn, sizeof(leftBtn));
+    leftBtn.iBitmap = I_IMAGENONE;
+    leftBtn.idCommand = ID_SOFT_LEFT;
+    leftBtn.fsState = TBSTATE_ENABLED;
+    leftBtn.fsStyle = TBSTYLE_BUTTON | TBSTYLE_AUTOSIZE;
+    leftBtn.iString = (INT_PTR)TEXT("Exit");
+    SendMessage(menuBar, TB_INSERTBUTTON, (WPARAM)0, (LPARAM)&leftBtn);
 
-    TBBUTTON btns[2];
-    ZeroMemory(btns, sizeof(btns));
+    TBBUTTON rightBtn;
+    ZeroMemory(&rightBtn, sizeof(rightBtn));
+    rightBtn.iBitmap = I_IMAGENONE;
+    rightBtn.idCommand = ID_SOFT_RIGHT;
+    rightBtn.fsState = TBSTATE_ENABLED;
+    rightBtn.fsStyle = TBSTYLE_BUTTON | TBSTYLE_AUTOSIZE;
+    rightBtn.iString = (INT_PTR)TEXT("Menu");
+    SendMessage(menuBar, TB_INSERTBUTTON, (WPARAM)1, (LPARAM)&rightBtn);
 
-    btns[0].iBitmap = I_IMAGENONE;
-    btns[0].idCommand = ID_SOFT_LEFT;
-    btns[0].fsState = TBSTATE_ENABLED;
-    btns[0].fsStyle = TBSTYLE_BUTTON;
-    btns[0].iString = (INT_PTR)TEXT("Exit");
-
-    btns[1].iBitmap = I_IMAGENONE;
-    btns[1].idCommand = ID_SOFT_RIGHT;
-    btns[1].fsState = TBSTATE_ENABLED;
-    btns[1].fsStyle = TBSTYLE_BUTTON;
-    btns[1].iString = (INT_PTR)TEXT("Menu");
-
-    SendMessage(SoftkeyBar, TB_ADDBUTTONS, 2, (LPARAM)btns);
+    SoftkeyButtonsInserted = true;
 }
 
 static void SetupSmartphoneSoftkeys(HWND window)
 {
     if (window == 0) return;
-    if (SoftkeyBar == 0)
-        CreateBottomSoftkeyBar(window);
+
+    if (MenuBarHwnd == 0)
+    {
+        SHMENUBARINFO mbi;
+        ZeroMemory(&mbi, sizeof(mbi));
+        mbi.cbSize = sizeof(mbi);
+        mbi.hwndParent = window;
+        mbi.dwFlags = SHCMBF_EMPTYBAR;
+        if (SHCreateMenuBar(&mbi))
+        {
+            MenuBarHwnd = mbi.hwndMB;
+            EnsureMenuBarButtons(MenuBarHwnd);
+        }
+    }
+
     SetSoftkeyOverrides(window, true);
     UpdateSoftkeys();
 }
@@ -341,11 +351,12 @@ static void SetupSmartphoneSoftkeys(HWND window)
 static void CleanupSmartphoneSoftkeys(HWND window)
 {
     SetSoftkeyOverrides(window, false);
-    if (SoftkeyBar != 0)
+    if (MenuBarHwnd != 0)
     {
-        DestroyWindow(SoftkeyBar);
-        SoftkeyBar = 0;
+        DestroyWindow(MenuBarHwnd);
+        MenuBarHwnd = 0;
     }
+    SoftkeyButtonsInserted = false;
 }
 
 static void CloseActiveMenu()
@@ -359,27 +370,26 @@ static void CloseActiveMenu()
 
 static void UpdateSoftkeys()
 {
-    if (SoftkeyBar == 0 || MainWindow == 0) return;
-    RECT client;
-    GetClientRect(MainWindow, &client);
-    int w = client.right - client.left;
-    int h = 22;
-    MoveWindow(SoftkeyBar, 0, (client.bottom - client.top) - h, w, h, TRUE);
-    SendMessage(SoftkeyBar, TB_SETBUTTONWIDTH, 0, MAKELPARAM(w / 2, w / 2));
+    if (MenuBarHwnd != 0)
+    {
+        EnsureMenuBarButtons(MenuBarHwnd);
 
-    TBBUTTONINFO tbi;
-    ZeroMemory(&tbi, sizeof(tbi));
-    tbi.cbSize = sizeof(tbi);
-    tbi.dwMask = TBIF_TEXT;
-    tbi.pszText = (LPTSTR)(InSettingsView ? TEXT("Back") : TEXT("Exit"));
-    SendMessage(SoftkeyBar, TB_SETBUTTONINFO, ID_SOFT_LEFT, (LPARAM)&tbi);
+        TBBUTTONINFO tbi;
+        ZeroMemory(&tbi, sizeof(tbi));
+        tbi.cbSize = sizeof(tbi);
+        tbi.dwMask = TBIF_TEXT;
+        tbi.pszText = (LPTSTR)(InSettingsView ? TEXT("Back") : TEXT("Exit"));
+        SendMessage(MenuBarHwnd, TB_SETBUTTONINFO, (WPARAM)ID_SOFT_LEFT,
+                    (LPARAM)&tbi);
 
-    tbi.pszText = (LPTSTR)TEXT("Menu");
-    SendMessage(SoftkeyBar, TB_SETBUTTONINFO, ID_SOFT_RIGHT, (LPARAM)&tbi);
+        tbi.pszText = (LPTSTR)TEXT("Menu");
+        SendMessage(MenuBarHwnd, TB_SETBUTTONINFO, (WPARAM)ID_SOFT_RIGHT,
+                    (LPARAM)&tbi);
 
-    ShowWindow(SoftkeyBar, SW_SHOW);
-    InvalidateRect(SoftkeyBar, 0, TRUE);
-    UpdateWindow(SoftkeyBar);
+        ShowWindow(MenuBarHwnd, SW_SHOW);
+        InvalidateRect(MenuBarHwnd, 0, TRUE);
+        UpdateWindow(MenuBarHwnd);
+    }
 }
 
 static void ForceFullScreenRedraw()
@@ -427,7 +437,7 @@ static void OnRightSoftkey()
 
     POINT pt;
     RECT anchorRect;
-    if (SoftkeyBar != 0 && GetWindowRect(SoftkeyBar, &anchorRect))
+    if (MenuBarHwnd != 0 && GetWindowRect(MenuBarHwnd, &anchorRect))
     {
         pt.x = anchorRect.right - 2;
         pt.y = anchorRect.top - 1;
@@ -437,7 +447,7 @@ static void OnRightSoftkey()
         RECT client;
         GetClientRect(MainWindow, &client);
         pt.x = client.right - 2;
-        pt.y = client.bottom - 24;
+        pt.y = client.bottom - 2;
         ClientToScreen(MainWindow, &pt);
     }
 
@@ -855,14 +865,7 @@ static void Layout(HWND window)
     int height = client.bottom - client.top;
     int margin = 2;
     int editHeight = 18;
-    int softHeight = 22;
-
-    if (SoftkeyBar != 0)
-    {
-        MoveWindow(SoftkeyBar, 0, height - softHeight, width, softHeight, TRUE);
-        SendMessage(SoftkeyBar, TB_SETBUTTONWIDTH, 0,
-                    MAKELPARAM(width / 2, width / 2));
-    }
+    int bottomReserve = 2;
 
     if (InSettingsView)
     {
@@ -880,7 +883,7 @@ static void Layout(HWND window)
         MoveWindow(StatusText, margin, 23, width - margin * 2, 15, TRUE);
 
         int boxTop = 40;
-        int boxBottom = height - softHeight - 2;
+        int boxBottom = height - bottomReserve;
         if (boxBottom < boxTop + 28) boxBottom = boxTop + 28;
         MoveWindow(ForecastBox, margin, boxTop, width - margin * 2,
                    boxBottom - boxTop, TRUE);
@@ -1023,26 +1026,6 @@ static LRESULT CALLBACK WindowProcedure(HWND window, UINT message,
     case WM_SYSKEYDOWN:
         if (HandleSmartphoneKeyDown(wParam))
             return 0;
-        break;
-
-    case WM_NOTIFY:
-        {
-            NMHDR* hdr = (NMHDR*)lParam;
-            if (hdr && hdr->hwndFrom == SoftkeyBar && hdr->code == NM_CLICK)
-            {
-                NMMOUSE* nm = (NMMOUSE*)lParam;
-                if (nm->dwItemSpec == 0)
-                {
-                    OnLeftSoftkey();
-                    return TRUE;
-                }
-                if (nm->dwItemSpec == 1)
-                {
-                    OnRightSoftkey();
-                    return TRUE;
-                }
-            }
-        }
         break;
 
     case WM_COMMAND:
