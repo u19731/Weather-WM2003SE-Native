@@ -2,6 +2,7 @@
 #define WEATHER_API_HPP
 
 #include <string>
+#include <vector>
 
 struct ForecastDay
 {
@@ -14,16 +15,18 @@ struct ForecastDay
 struct WeatherReport
 {
     std::string place;
-    std::string condition;
     std::string temperature;
     std::string feelsLike;
     std::string humidity;
     std::string wind;
-    ForecastDay days[5];
+    std::string condition;
+    std::vector<ForecastDay> days;
     int dayCount;
+
+    WeatherReport() : dayCount(0) {}
 };
 
-WeatherReport LoadWeather(const std::string& proxy, const std::string& city);
 std::string WeatherCodeDescription(int code);
+WeatherReport LoadWeather(const std::string& proxy, const std::string& city);
 
 #endif
