@@ -335,6 +335,7 @@ WeatherReport LoadWeather(const std::string& proxy, const std::string& city)
         maximums.Count() < report.dayCount)
         throw std::string("Weather service returned an incomplete forecast.");
     if (report.dayCount > 5) report.dayCount = 5;
+    report.days.resize((size_t)report.dayCount);
 
     for (int i = 0; i < report.dayCount; ++i)
     {
