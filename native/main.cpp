@@ -1,6 +1,20 @@
 #include <windows.h>
-#include <aygshell.h>
 #include <commctrl.h>
+
+#ifndef I_IMAGENONE
+#define I_IMAGENONE (-2)
+#endif
+
+#if defined(_WIN32_WCE)
+typedef enum _tagSIPSTATE
+{
+    SIP_UP = 0,
+    SIP_DOWN = 1,
+    SIP_FORCEDOWN = 2
+} SIPSTATE;
+#endif
+
+#include <aygshell.h>
 #include <tchar.h>
 #include <stdio.h>
 #include <string>
