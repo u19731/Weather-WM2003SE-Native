@@ -211,7 +211,7 @@ jobs:
 
           $linker = Join-Path $env:EVC_TOOL_BIN "link.exe"
           $output = Join-Path $outDir "Weather.exe"
-          & $linker @objects ws2.lib coredll.lib commctrl.lib `
+          & $linker @objects ws2.lib coredll.lib commctrl.lib aygshell.lib `
             /nologo /base:0x00010000 /stack:0x10000,0x1000 `
             /entry:WinMainCRTStartup /nodefaultlib:"libc.lib" `
             /subsystem:windowsce,4.20 /align:4096 /MACHINE:ARM `
